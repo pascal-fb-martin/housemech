@@ -78,6 +78,7 @@
 #include <stdio.h>
 
 #include <echttp.h>
+#include <echttp_libc.h>
 #include <echttp_json.h>
 #include <echttp_encoding.h>
 
@@ -302,8 +303,10 @@ int housemech_control_set (const char *name, const char *state,
         return 0;
     }
 
-    if (!reason) reason = "";
-    if (verbose) {
+    // Force an event if there is a change of state, even when not verbose.
+    char newstatus = 'a';
+    if (strsame (state, "off")) newstatus = 'i';
+    if ((control->status != newstatus) || verbose) {
         houselog_event ("CONTROL", name, state, "%sUSING %s%s",
                         housemech_printable_duration (pulse),
                         control->url,
@@ -328,8 +331,8 @@ int housemech_control_set (const char *name, const char *state,
     echttp_submit (0, 0, housemech_control_result, (void *)control);
     if (pulse > 0)
         control->deadline = now + pulse;
-    control->status = 'a';
-    ControlsActive = 1;
+    control->status = newstatus;
+    if (newstatus == 'a') ControlsActive = 1;
     return 1;
 }
 
@@ -339,6 +342,8 @@ int housemech_control_start (const char *name, int pulse,
 }
 
 static void housemech_control_stop (HouseControl *control, const char *reason) {
+
+    if (control->status == 'a') control->status = 'i'; // No longer active here.
 
     if (! control->url[0]) return;
 
@@ -357,7 +362,6 @@ static void housemech_control_stop (HouseControl *control, const char *reason) {
     }
     DEBUG ("GET %s\n", url);
     echttp_submit (0, 0, housemech_control_result, (void *)control);
-    if (control->status == 'a') control->status = 'i';
     control->deadline = 0;
 }
 
@@ -386,12 +390,18 @@ void housemech_control_cancel (const char *name, const char *reason) {
         return;
     }
     DEBUG ("%lld: Cancel all zones and feeds\n", (long long)now);
+    int stopped = 0;
     for (i = 0; i < ControlsCount; ++i) {
         // This is a broad cancel: as it would be too dangerous to turn off
         // every possible control point, limit the actions to pending (active)
         // actions initiated by this service instance only.
         //
         if (Controls[i].status == 'a') {
+            if (!stopped) {
+                stopped = 1;
+                houselog_event ("CONTROL", "ALL", "CANCEL", "%s",
+                                housemech_printable_reason (reason));
+            }
             housemech_control_stop ( Controls + i, reason);
         }
     }
